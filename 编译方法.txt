@@ -1,0 +1,7 @@
+===编译说明===
+Windows 电脑上（自带.NET Framework 4.8，无需装任何东西）：
+如果源码改动过，用这条命令重新编译：
+
+C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /codepage:65001 /target:winexe /out:RemoteBridge.exe /win32manifest:app.manifest /win32icon:remote_bridge.ico /r:System.dll /r:System.Core.dll /r:System.Windows.Forms.dll /r:System.Drawing.dll Program.cs
+
+直接用的版本：RemoteBridge.exe（双击运行，托盘常驻）

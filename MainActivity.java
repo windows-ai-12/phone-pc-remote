@@ -16,6 +16,8 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -43,7 +45,9 @@ public class MainActivity extends Activity {
     private static final String PREFS = "winremote";
     private static final String KEY_IP = "base_ip";
     private static final String KEY_PIN = "base_pin";
+    private static final String KEY_INWEB = "in_web";
     private static final String DEFAULT_IP = "192.168.1.100:8899";  // 改成你自己电脑的IP（见电脑主窗口）
+    private static final String APP_KEY = "rb-win-app-7f3a9c2e1b4d6085";  // 与电脑端 AppKey 一致（预埋校验）
     private static final int REQ_FILE = 1001;   // 网页选择文件（上传）请求码
 
     // 轻柔色板
@@ -65,10 +69,10 @@ public class MainActivity extends Activity {
     private EditText pinEdit;
     private Button connectBtn;
     private Button webBtn;
-    private Button browserBtn;
     private SharedPreferences sp;
     private String baseAddr = "";
     private String authCookie = "";
+    private boolean inWeb = false;   // 当前是否处于内嵌控制台页
     private ValueCallback<android.net.Uri[]> filePathCallback;   // 网页"选择文件"回调
 
     @Override
@@ -99,9 +103,18 @@ public class MainActivity extends Activity {
             sp = getSharedPreferences(PREFS, MODE_PRIVATE);
             enterImmersive();
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            // 状态持久化到本地：即使转屏把进程杀掉冷启动，也自动回到控制台
+            boolean wasWeb = sp.getBoolean(KEY_INWEB, false);
             buildStartPage();
             setContentView(startPage);
-            autoConnect();
+            if (wasWeb) {
+                // 重建前正处于控制台页：直接重进控制台，不退回输入页
+                String saved = sp.getString(KEY_IP, DEFAULT_IP);
+                baseAddr = saved;
+                switchToWeb("http://" + saved);
+            } else {
+                autoConnect();
+            }
         } catch (Throwable e) {
             e.printStackTrace();
             showError("启动失败：" + e.getClass().getSimpleName());
@@ -161,15 +174,12 @@ public class MainActivity extends Activity {
 
         // 小 Logo
         ImageView logo = new ImageView(this);
-        try {
-            logo.setImageResource(R.mipmap.ic_launcher);
-        } catch (Throwable ignored) {
-        }
+        logo.setImageResource(R.mipmap.ic_launcher);
         startPage.addView(logo, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         // 标题（克制字号）
         TextView title = new TextView(this);
-        title.setText("远程桥");
+        title.setText("远程助手");
         title.setTextColor(C_TEXT);
         title.setTextSize(20);
         title.setGravity(Gravity.CENTER);
@@ -238,16 +248,6 @@ public class MainActivity extends Activity {
         });
         startPage.addView(webBtn, lpMargin(0, dp(6), 0, 0));
 
-        browserBtn = makeSoftBtn("用系统浏览器打开", C_BTN2, C_BTN2_TX, 13);
-        browserBtn.setVisibility(View.GONE);
-        browserBtn.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!baseAddr.isEmpty()) openBrowser("http://" + baseAddr + "/remote");
-            }
-        });
-        startPage.addView(browserBtn, lpMargin(0, dp(6), 0, 0));
-
         // 底部提示（小字）
         TextView tip = new TextView(this);
         tip.setText("手机 WiFi 需和电脑连同一个路由器\n地址格式：192.168.x.x:8899（看电脑主窗口）");
@@ -282,6 +282,12 @@ public class MainActivity extends Activity {
         return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
     }
 
+    /** 记录当前是否处于控制台页，并持久化到本地，防止冷启动后退回输入页 */
+    private void markWeb(boolean on) {
+        inWeb = on;
+        try { sp.edit().putBoolean(KEY_INWEB, on).apply(); } catch (Throwable ignored) { }
+    }
+
     private void autoConnect() {
         String saved = sp.getString(KEY_IP, DEFAULT_IP);
         ipEdit.setText(saved);
@@ -289,7 +295,9 @@ public class MainActivity extends Activity {
     }
 
     private void connect() {
-        String base = ipEdit.getText().toString().trim().replace("http://", "").replace("/", "");
+        markWeb(false);
+        String base = ipEdit.getText().toString().trim();
+        base = base.replaceFirst("^https?://", "").replaceAll("/+$", "");
         if (base.isEmpty()) {
             statusText.setText("请输入电脑地址");
             return;
@@ -319,27 +327,15 @@ public class MainActivity extends Activity {
                             statusText.setTextColor(C_GREEN);
                             statusText.setText("已连上电脑，请选择打开方式：");
                             webBtn.setVisibility(View.VISIBLE);
-                            browserBtn.setVisibility(View.VISIBLE);
                         } else {
                             statusText.setTextColor(C_RED);
                             statusText.setText("连不上电脑，请检查：\n1. 手机 WiFi 和电脑是不是同一个路由器\n2. 电脑上 RemoteBridge 是否在运行\n3. 地址是否填对（看电脑主窗口的内网IP）\n4. 密码是否填对（电脑端可点“设置”查看/修改）");
                             webBtn.setVisibility(View.GONE);
-                            browserBtn.setVisibility(View.GONE);
                         }
                     }
                 });
             }
         }).start();
-    }
-
-    private void openBrowser(String url) {
-        try {
-            android.content.Intent i = new android.content.Intent(
-                    android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url));
-            startActivity(i);
-        } catch (Throwable e) {
-            showError("无法打开浏览器，请手动访问\n" + url);
-        }
     }
 
     /** 连接电脑：留空密码=无密码直连；填了密码先登录拿凭证（cookie），网页控制台免再输 */
@@ -351,6 +347,7 @@ public class MainActivity extends Activity {
                 c.setConnectTimeout(4000);
                 c.setReadTimeout(4000);
                 c.setRequestMethod("GET");
+                c.setRequestProperty("X-App-Key", APP_KEY);
                 int code = c.getResponseCode();
                 if (code == 200) {
                     BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
@@ -362,11 +359,13 @@ public class MainActivity extends Activity {
                 c.disconnect();
                 return false;
             }
-            // 有密码：先登录拿 rb_sess cookie
-            HttpURLConnection c = (HttpURLConnection) new URL("http://" + base + "/api/pin?pin=" + pin).openConnection();
+            // 有密码：先登录拿 rb_sess cookie（密码做 URL 编码，避免特殊字符破坏请求）
+            String pinEnc = java.net.URLEncoder.encode(pin, "UTF-8");
+            HttpURLConnection c = (HttpURLConnection) new URL("http://" + base + "/api/pin?pin=" + pinEnc).openConnection();
             c.setConnectTimeout(4000);
             c.setReadTimeout(4000);
             c.setRequestMethod("GET");
+            c.setRequestProperty("X-App-Key", APP_KEY);
             int code = c.getResponseCode();
             String setCookie = c.getHeaderField("Set-Cookie");
             c.disconnect();
@@ -392,41 +391,32 @@ public class MainActivity extends Activity {
         return setCookie.substring(i, j).trim();
     }
 
+    /** 规范化地址：去掉已有 http/https 前缀和尾部斜杠，补回 http://，避免重复前缀导致 Cookie 写不进去 */
+    private String httpUrl(String base) {
+        String b = base == null ? "" : base.trim();
+        if (b.startsWith("http://")) b = b.substring(7);
+        else if (b.startsWith("https://")) b = b.substring(8);
+        b = b.replaceAll("/+$", "");
+        return "http://" + b;
+    }
+
     /** 把登录凭证写进 CookieManager，内嵌控制台自动带上 */
     private void saveCookieForWeb(String base, String token) {
         try {
+            String url = httpUrl(base);
             android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
             cm.setAcceptCookie(true);
-            cm.setCookie("http://" + base, token + "; path=/");
+            cm.setCookie(url, token + "; path=/");
+            cm.setCookie(url, "appkey=" + APP_KEY + "; path=/");
             if (android.os.Build.VERSION.SDK_INT >= 21) cm.flush();
         } catch (Throwable ignored) {
-        }
-    }
-
-    private boolean ping(String url) {
-        try {
-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-            c.setConnectTimeout(4000);
-            c.setReadTimeout(4000);
-            c.setRequestMethod("GET");
-            int code = c.getResponseCode();
-            if (code == 200) {
-                BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream()));
-                String line = r.readLine();
-                r.close();
-                c.disconnect();
-                return line != null && line.contains("\"ok\":true");
-            }
-            c.disconnect();
-            return false;
-        } catch (Exception e) {
-            return false;
         }
     }
 
     // ---- 全屏控制台 ----
     private void switchToWeb(String base) {
         try {
+            String url = httpUrl(base);
             web = new WebView(this);
             WebSettings s = web.getSettings();
             s.setJavaScriptEnabled(true);
@@ -436,7 +426,25 @@ public class MainActivity extends Activity {
             if (Build.VERSION.SDK_INT >= 21) {
                 s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             }
-            web.setWebViewClient(new WebViewClient());
+            // 统一写入 APP 凭证 cookie，供控制台页面内请求自动携带（无密码模式也生效）
+            try {
+                android.webkit.CookieManager cm = android.webkit.CookieManager.getInstance();
+                cm.setAcceptCookie(true);
+                cm.setCookie(url, "appkey=" + APP_KEY + "; path=/");
+                if (android.os.Build.VERSION.SDK_INT >= 21) cm.flush();
+            } catch (Throwable ignored) {
+            }
+            web.setWebViewClient(new WebViewClient() {
+                // 主框架加载失败（断网/休眠/连不上）时给原生离线提示，不弹系统错误页
+                @Override
+                public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                    try {
+                        if (request != null && request.isForMainFrame()) {
+                            showOfflineNative();
+                        }
+                    } catch (Throwable ignored) { }
+                }
+            });
             web.setWebChromeClient(new WebChromeClient() {
                 // 网页点"上传/选择文件"时，弹出手机文件选择器
                 @Override
@@ -480,16 +488,94 @@ public class MainActivity extends Activity {
                 }
             });
             setContentView(web);
-            web.loadUrl(base + "/remote");
+            markWeb(true);
+            web.loadUrl(url + "/remote");
+            web.clearHistory();   // 不保留带参数的历史栈，避免回退到含密钥地址
         } catch (Throwable e) {
             e.printStackTrace();
             showError("当前设备不支持内嵌网页，请用浏览器打开\n" + base + "/remote");
         }
     }
 
+    /** 主框架加载失败时的原生离线提示（不弹系统错误页，不显示地址/密钥） */
+    private void showOfflineNative() {
+        try {
+            LinearLayout root = new LinearLayout(this);
+            root.setOrientation(LinearLayout.VERTICAL);
+            root.setGravity(Gravity.CENTER);
+            root.setBackgroundColor(C_BG);
+            root.setPadding(dp(32), dp(32), dp(32), dp(32));
+
+            TextView ic = new TextView(this);
+            ic.setText("📡");
+            ic.setTextSize(40);
+            ic.setGravity(Gravity.CENTER);
+
+            TextView title = new TextView(this);
+            title.setText("连接已断开");
+            title.setTextColor(C_TEXT);
+            title.setTextSize(18);
+            title.setGravity(Gravity.CENTER);
+
+            TextView msg = new TextView(this);
+            msg.setText("电脑可能已关机、休眠或退出了同一 WiFi。\n请确认电脑开机、程序在运行，且手机和电脑连着同一个路由器。");
+            msg.setTextColor(C_SUB);
+            msg.setTextSize(13);
+            msg.setGravity(Gravity.CENTER);
+            msg.setLineSpacing(dp(4), 1f);
+
+            Button retry = makeSoftBtn("重新连接", C_BTN, C_BTN_TX, 15);
+            retry.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (web != null && !baseAddr.isEmpty()) {
+                        setContentView(web);
+                        web.loadUrl("http://" + baseAddr + "/remote");
+                    } else {
+                        markWeb(false);
+                        finish();
+                    }
+                }
+            });
+
+            root.addView(ic, lpMargin(0, 0, 0, dp(14)));
+            root.addView(title, lpMargin(0, dp(8), 0, dp(10)));
+            root.addView(msg, lpMargin(0, 0, 0, dp(24)));
+            root.addView(retry);
+            setContentView(root);
+        } catch (Throwable ignored) { }
+    }
+
     @Override
     public void onBackPressed() {
+        // 控制台内先回退网页历史，退无可退再退出
+        if (web != null && web.canGoBack()) {
+            web.goBack();
+            return;
+        }
+        markWeb(false);
         finish();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean("in_web", inWeb);
+    }
+
+    @Override
+    protected void onDestroy() {
+        // 释放内嵌 WebView，避免网页线程与内存驻留
+        try {
+            if (web != null) {
+                web.stopLoading();
+                web.loadUrl("about:blank");
+                web.destroy();
+                web = null;
+            }
+        } catch (Throwable ignored) {
+        }
+        super.onDestroy();
     }
 
     // 网页"选择文件"的回调结果：把选中的手机文件交给网页上传

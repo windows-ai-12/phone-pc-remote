@@ -15,7 +15,28 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Fetch package
-        run: curl -fL --retry 3 -o pkg.zip "https://aka.doubaocdn.com/s/q0S8kVbWVp"
+        run: |
+          {
+            echo "## attempt 1: plain"
+            curl -sS -L --max-time 60 -o pkg1.zip -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/q0S8kVbWVp"
+            echo "## attempt 2: browser UA"
+            curl -sS -L --max-time 60 -A "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" -H "Referer: https://www.doubao.com/" -o pkg2.zip -w "code=%{http_code} size=%{size_download} time=%{time_total}\n" "https://aka.doubaocdn.com/s/q0S8kVbWVp"
+            echo "## files"
+            ls -l pkg1.zip pkg2.zip 2>/dev/null
+            echo "## head bytes"
+            head -c 300 pkg2.zip | od -c | head -5
+            file pkg2.zip pkg1.zip 2>/dev/null
+          } > diag.txt 2>&1
+          cat diag.txt
+          if [ -s pkg2.zip ]; then cp pkg2.zip pkg.zip; elif [ -s pkg1.zip ]; then cp pkg1.zip pkg.zip; fi
+
+      - name: Commit diag
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f diag.txt
+          git commit -m "ci: fetch diagnostics" || true
+          git push || true
 
       - name: Unpack
         run: |
@@ -23,18 +44,15 @@ jobs:
           unzip -o -q pkg.zip -d pkg
           ls -l pkg
 
-      - name: Sync source to repo
+      - name: Sync source
         run: |
           for f in Program.cs MainActivity.java AndroidManifest.xml app.manifest themes.xml remote_bridge.ico LICENSE README.md 编译方法.txt RELEASE_v1.3.md; do
             if [ -f "pkg/$f" ]; then cp "pkg/$f" "./$f"; fi
           done
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-          if git diff --cached --quiet; then echo "no source change"; else git commit -m "sync v1.3 source" && git push; fi
+          if git diff --cached --quiet; then echo "no change"; else git commit -m "sync v1.3 source" && git push; fi
 
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release create v1.3 pkg.zip --title "远程助手 v1.3" --notes-file pkg/RELEASE_v1.3.md
+        run: gh release create v1.3 pkg.zip --title "远程助手 v1.3" --notes-file pkg/RELEASE_v1.3.md

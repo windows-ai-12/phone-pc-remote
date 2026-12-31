@@ -1,0 +1,40 @@
+name: Publish v1.3
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-1.3.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch package
+        run: curl -fL --retry 3 -o pkg.zip "https://aka.doubaocdn.com/s/q0S8kVbWVp"
+
+      - name: Unpack
+        run: |
+          mkdir -p pkg
+          unzip -o -q pkg.zip -d pkg
+          ls -l pkg
+
+      - name: Sync source to repo
+        run: |
+          for f in Program.cs MainActivity.java AndroidManifest.xml app.manifest themes.xml remote_bridge.ico LICENSE README.md 编译方法.txt RELEASE_v1.3.md; do
+            if [ -f "pkg/$f" ]; then cp "pkg/$f" "./$f"; fi
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then echo "no source change"; else git commit -m "sync v1.3 source" && git push; fi
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create v1.3 pkg.zip --title "远程助手 v1.3" --notes-file pkg/RELEASE_v1.3.md
